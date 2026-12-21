@@ -15,16 +15,18 @@ from fastapi import Body, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db, feeds, media, sync, yoto
+from . import db, feeds, media, sync, upload, yoto
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 SPLIT_MODES = ("count", "season", "rules")
+AUDIO_MODES = ("cache", "stream", "direct", "yoto")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
-    tasks = [asyncio.create_task(media.worker.run()), asyncio.create_task(sync.nightly_loop())]
+    tasks = [asyncio.create_task(media.worker.run()), asyncio.create_task(upload.worker.run()),
+             asyncio.create_task(sync.nightly_loop())]
     yield
     for t in tasks:
         t.cancel()
@@ -96,6 +98,7 @@ async def status():
         "public_base": media.PUBLIC_BASE,
         "cache": {
             "downloading": media.worker.current,
+            "uploading": upload.worker.current,
             "last_error": media.worker.last_error,
             "used_bytes": du,
             "free_bytes": st.f_bavail * st.f_frsize,
@@ -110,7 +113,10 @@ async def status():
 def _podcast_summary(p: dict[str, Any]) -> dict[str, Any]:
     c = db.row(
         "SELECT COUNT(*) n, SUM(hidden = 0) visible, SUM(cache_state = 'done') cached, "
-        "SUM(cache_state = 'error') failed, SUM(cache_size) bytes FROM episodes WHERE podcast_id = ?",
+        "SUM(cache_state = 'error') failed, SUM(cache_size) bytes, "
+        "SUM(hidden = 0 AND yoto_state = 'done') uploaded, SUM(hidden = 0 AND yoto_state = 'none') to_upload, "
+        "SUM(hidden = 0 AND yoto_state = 'error') upload_failed, "
+        "SUM(hidden = 0 AND yoto_state = 'toolong') too_long FROM episodes WHERE podcast_id = ?",
         (p["id"],),
     )
     p["counts"] = c
@@ -180,8 +186,8 @@ async def add_podcast(
     split_rules: Any = Body(None),
     push: bool = Body(False),
 ):
-    if mode not in ("cache", "stream"):
-        raise HTTPException(400, "mode must be cache or stream")
+    if mode not in AUDIO_MODES:
+        raise HTTPException(400, f"mode must be one of {AUDIO_MODES}")
     if split_mode not in SPLIT_MODES:
         raise HTTPException(400, f"split_mode must be one of {SPLIT_MODES}")
     try:
@@ -230,8 +236,8 @@ async def update_podcast(pid: int, changes: dict[str, Any] = Body(...)):
     bad = set(changes) - allowed
     if bad:
         raise HTTPException(400, f"cannot change {sorted(bad)}")
-    if "mode" in changes and changes["mode"] not in ("cache", "stream"):
-        raise HTTPException(400, "mode must be cache or stream")
+    if "mode" in changes and changes["mode"] not in AUDIO_MODES:
+        raise HTTPException(400, f"mode must be one of {AUDIO_MODES}")
     if "split_mode" in changes and changes["split_mode"] not in SPLIT_MODES:
         raise HTTPException(400, f"split_mode must be one of {SPLIT_MODES}")
     if "split_rules" in changes:
@@ -246,12 +252,13 @@ async def update_podcast(pid: int, changes: dict[str, Any] = Body(...)):
     for k, v in changes.items():
         db.execute(f"UPDATE podcasts SET {k} = ? WHERE id = ?", (v, pid))  # noqa: S608 - whitelisted
     media.worker.wake.set()
+    upload.worker.wake.set()
     return await get_podcast(pid)
 
 
 @app.post("/api/podcasts/{pid}/split-preview")
 async def split_preview(pid: int, split_mode: str = Body(...), split_rules: Any = Body(None),
-                        volume_size: int = Body(50)):
+                        volume_size: int = Body(50), mode: str = Body("")):
     p = db.row("SELECT * FROM podcasts WHERE id = ?", (pid,))
     if not p:
         raise HTTPException(404)
@@ -259,7 +266,8 @@ async def split_preview(pid: int, split_mode: str = Body(...), split_rules: Any 
         rules = sync.parse_rules(split_rules or [])
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    p.update(split_mode=split_mode, split_rules=json.dumps(rules), volume_size=volume_size, latest_size=0)
+    p.update(split_mode=split_mode, split_rules=json.dumps(rules), volume_size=volume_size, latest_size=0,
+             mode=mode or p["mode"])
     vols = sync.plan(p, sync.episodes_for(pid))
     return [
         {"title": v["title"], "episodes": len(v["episodes"]), "art_url": v.get("art_url", ""),
@@ -292,8 +300,12 @@ async def update_episode(eid: int, hidden: bool = Body(..., embed=True)):
 
 @app.post("/api/episodes/{eid}/recache")
 async def recache_episode(eid: int):
-    db.execute("UPDATE episodes SET cache_state = 'none', cache_error = '' WHERE id = ?", (eid,))
+    db.execute("UPDATE episodes SET cache_state = 'none', cache_error = '' "
+               "WHERE id = ? AND cache_state = 'error'", (eid,))
+    db.execute("UPDATE episodes SET yoto_state = 'none', yoto_error = '' "
+               "WHERE id = ? AND yoto_state = 'error'", (eid,))
     media.worker.wake.set()
+    upload.worker.wake.set()
     return {"ok": True}
 
 

@@ -133,3 +133,13 @@ dialog::backdrop { background: #0007; }
   .chapter { grid-template-columns: 24px 24px 1fr; }
   .chapter .actions { grid-column: 1 / -1; justify-self: end; }
 }
+.sources { border: 0; padding: 0; margin: 14px 0 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.sources legend { font-size: 13px; font-weight: 600; color: var(--muted); padding: 0; margin-bottom: 6px; }
+.source { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--bg); cursor: pointer; }
+.source:has(input[type=radio]:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.source input[type=radio] { accent-color: var(--accent); }
+.source .keep-copies { flex: none; }
+.source .row.small { flex-wrap: nowrap; align-items: flex-start; }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; border-block: 1px solid var(--line); padding: 8px 0; }
+.facts .good { color: var(--ok); } .facts .limit { color: var(--text); }
+[hidden] { display: none !important; }

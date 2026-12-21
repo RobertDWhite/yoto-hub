@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from typing import Any
 
 import httpx
@@ -53,6 +54,33 @@ def cache_path(ep: dict[str, Any]) -> str:
 MIME = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "ogg": "audio/ogg", "opus": "audio/ogg"}
 
 
+# A player fetches an episode in hundreds of small ranges. Remember where the
+# publisher's redirects led, so only the first range has to follow them.
+_resolved: dict[str, tuple[str, float]] = {}
+RESOLVED_TTL = 600
+
+
+async def _open_upstream(ep: dict[str, Any], method: str, headers: dict[str, str]) -> httpx.Response:
+    client = http()
+    source = ep["enclosure_url"]
+    url, expires = _resolved.get(source, ("", 0.0))
+    if url and expires > time.time():
+        try:
+            r = await client.send(client.build_request(method, url, headers=headers), stream=True)
+            if r.status_code < 400:
+                return r
+            await r.aclose()
+        except httpx.HTTPError:
+            pass
+        _resolved.pop(source, None)  # expired or moved: start from the feed's URL again
+    r = await client.send(client.build_request(method, source, headers=headers), stream=True)
+    if r.status_code < 400 and r.history:
+        if len(_resolved) > 500:
+            _resolved.clear()
+        _resolved[source] = (str(r.url), time.time() + RESOLVED_TTL)
+    return r
+
+
 async def serve(token: str, request: Request):
     ep = db.row("SELECT * FROM episodes WHERE token = ?", (token,))
     if not ep:
@@ -66,10 +94,7 @@ async def serve(token: str, request: Request):
     headers = {}
     if "range" in request.headers:
         headers["Range"] = request.headers["range"]
-    client = http()
-    req = client.build_request(request.method if request.method == "HEAD" else "GET",
-                               ep["enclosure_url"], headers=headers)
-    upstream = await client.send(req, stream=True)
+    upstream = await _open_upstream(ep, "HEAD" if request.method == "HEAD" else "GET", headers)
     if upstream.status_code >= 400:
         await upstream.aclose()
         raise HTTPException(502, f"publisher returned {upstream.status_code}")

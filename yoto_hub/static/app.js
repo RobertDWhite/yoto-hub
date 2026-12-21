@@ -444,6 +444,70 @@ function pickIcon(onPick) {
 
 // ------------------------------------------------------------------ podcasts
 
+// Where players get the audio. "server" covers two modes: cache and stream.
+const SOURCES = {
+  server: {
+    name: "Your server", tag: "Most control",
+    about: "Players fetch each episode from this app.",
+    best: "Long shows, and keeping episodes the publisher later removes.",
+    facts: [["Needs this server to play", "Yes, every time", 0], ["Plays without Wi-Fi", "No", 0], ["Plays in the Yoto phone app", "No", 0],
+      ["If the publisher removes an episode", "Keeps playing if you saved a copy", 1], ["Card limit", "100 episodes", 1], ["Uses disk space here", "Only with saved copies", 1]],
+  },
+  direct: {
+    name: "Original source", tag: "Simplest",
+    about: "Players fetch each episode from the podcast's own link. This app only keeps the cards up to date.",
+    best: "Trying a show out, or publishers with simple links.",
+    facts: [["Needs this server to play", "No", 1], ["Plays without Wi-Fi", "No", 0], ["Plays in the Yoto phone app", "No", 0],
+      ["If the publisher removes an episode", "It stops playing", 0], ["Card limit", "100 episodes", 1], ["Uses disk space here", "No", 1]],
+    warn: "Some publishers' links redirect in ways Yoto players can't follow. If episodes show an error on the player, choose another option.",
+  },
+  yoto: {
+    name: "Yoto", tag: "Most reliable",
+    about: "Episodes are uploaded to your Yoto library once, like any Make Your Own card.",
+    best: "Shows you play often, bedtime and travel.",
+    facts: [["Needs this server to play", "No", 1], ["Plays without Wi-Fi", "Yes, once the player has downloaded the card", 1], ["Plays in the Yoto phone app", "Yes", 1],
+      ["If the publisher removes an episode", "Keeps playing", 1], ["Card limit", "5 hours, so long shows need more cards", 0], ["Uses disk space here", "No", 1]],
+    warn: "Cards change once all their episodes are uploaded, which can take a while for a long show. Episodes over 60 minutes or 100 MB can't be uploaded, so those still play from this server.",
+  },
+};
+const sourceOf = (mode) => (mode === "cache" || mode === "stream" ? "server" : mode);
+
+function sourcePicker(mode, { hours = 0, bytes = 0 } = {}) {
+  const cur = sourceOf(mode);
+  const cards = Math.ceil(hours / 4.9);
+  return `<fieldset class="sources"><legend>Where players get the audio</legend>
+    ${Object.entries(SOURCES).map(([k, s]) => `
+    <div class="source" onclick="this.querySelector('[type=radio]').checked = true"><span class="row spread"><label><input type="radio" name="source" value="${k}" ${k === cur ? "checked" : ""}> <b>${s.name}</b></label><span class="chip">${s.tag}</span></span>
+      <span class="small">${s.about}</span>
+      <span class="small"><b>Best for:</b> ${s.best}</span>
+      <span class="facts small">${s.facts.map(([q, a, good]) => `<span class="muted">${q}</span><span class="${good ? "good" : "limit"}">${a}</span>`).join("")}</span>
+      ${k === "yoto" && hours > 5 ? `<span class="small">This show is about ${Math.round(hours)} hours, so it needs at least ${cards} cards.</span>` : ""}
+      ${s.warn ? `<span class="small muted">${s.warn}</span>` : ""}
+      ${k === "server" ? `<label class="row small"><input type="checkbox" class="keep-copies" ${mode === "stream" ? "" : "checked"}> Keep saved copies here (recommended${bytes ? `, about ${fmtBytes(bytes)}` : ""}). Starts faster and plays even if the publisher's site is down.</label>` : ""}
+    </div>`).join("")}</fieldset>`;
+}
+const pickedMode = (root) => {
+  const s = root.querySelector("input[name=source]:checked").value;
+  return s === "server" ? (root.querySelector(".keep-copies").checked ? "cache" : "stream") : s;
+};
+function audioChips(p) {
+  const c = p.counts, n = c.visible || 0;
+  if (p.mode === "yoto") return `<span class="chip ${c.to_upload ? "warn" : "ok"}">${c.uploaded || 0}/${n} on Yoto</span>`
+    + (c.too_long ? `<span class="chip" title="Over Yoto's 60-minute or 100 MB limit">${c.too_long} from this server</span>` : "")
+    + (c.upload_failed ? `<span class="chip bad">${c.upload_failed} uploads failed</span>` : "");
+  if (p.mode === "direct") return `<span class="chip">original source</span>`;
+  return p.mode === "cache" ? `<span class="chip">${c.cached || 0}/${n} saved</span>` : `<span class="chip">streaming through this server</span>`;
+}
+function episodeChip(p, e) {
+  if (p.mode === "yoto") return {
+    done: `<span class="chip ok">on Yoto</span>`, toolong: `<span class="chip" title="${esc(e.yoto_error)}">this server</span>`,
+    error: `<span class="chip bad" title="${esc(e.yoto_error)}">failed</span>`, none: `<span class="chip">uploading soon</span>` }[e.yoto_state];
+  if (p.mode === "direct") return `<span class="chip">source</span>`;
+  if (e.cache_state === "done") return `<span class="chip ok">saved</span>`;
+  if (e.cache_state === "error") return `<span class="chip bad" title="${esc(e.cache_error)}">failed</span>`;
+  return `<span class="chip">${p.mode === "cache" ? "pending" : "stream"}</span>`;
+}
+
 async function renderPodcasts(pid) {
   if (pid) return renderPodcast(+pid);
   const pods = await api("/api/podcasts");
@@ -455,7 +519,7 @@ async function renderPodcasts(pid) {
         ${p.image_url ? `<img class="cover" loading="lazy" src="${esc(p.image_url)}" alt="">` : `<div class="cover"></div>`}
         <h3>${esc(p.title || p.feed_url)}</h3>
         <div class="row small muted">${p.counts.visible || 0} episodes · ${p.volumes.length} cards
-          ${p.mode === "cache" ? `<span class="chip">${p.counts.cached || 0}/${p.counts.visible || 0} saved</span>` : `<span class="chip">streaming</span>`}
+          ${audioChips(p)}
           ${p.last_error ? `<span class="chip bad" title="${esc(p.last_error)}">error</span>` : ""}
           ${p.enabled ? "" : `<span class="chip warn">paused</span>`}</div>
       </div>`).join("") || `<div class="card empty">No podcasts yet.</div>`}</div>`;
@@ -495,8 +559,6 @@ function addPodcastModal() {
           <div><b>${esc(pv.title)}</b><div class="muted small">${esc(pv.author)}</div>
           <div class="small">${pv.episodes} episodes · ${fmtDate(pv.first)} to ${fmtDate(pv.last)} · ${pv.hours} hours · about ${fmtBytes(pv.bytes)}</div></div></div>
         <div class="form">
-          <label class="field"><span>Audio</span><select id="a-mode">
-            <option value="cache">Save a copy (reliable, ${fmtBytes(pv.bytes)})</option><option value="stream">Stream from the publisher</option></select></label>
           <label class="field"><span>Split into cards</span><select id="a-split">
             ${pv.seasons.length ? `<option value="season" selected>One card per season (${pv.seasons.length})</option>` : ""}
             <option value="count">By number of episodes</option><option value="rules">Custom sections (title rules)</option></select></label>
@@ -505,6 +567,7 @@ function addPodcastModal() {
             <option value="0">No</option><option value="10">Newest 10</option><option value="20">Newest 20</option></select></label>
           <label class="field"><span>Library group</span><select id="a-group"><option value="1">Group the cards</option><option value="0">No group</option></select></label>
         </div>
+        ${sourcePicker("cache", pv)}
         ${pv.seasons.length ? `<div id="a-seasons" class="row" style="margin:6px 0">${pv.seasons.map((x) => `
           <div class="row small" style="gap:6px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 8px">
             ${x.art_url ? `<img class="cover sm" style="width:32px;height:32px" src="${esc(x.art_url)}" alt="">` : ""}<b>${esc(x.label)}</b><span class="muted">${x.episodes}</span></div>`).join("")}</div>` : ""}
@@ -515,11 +578,11 @@ function addPodcastModal() {
         <div class="row"><button class="btn primary" id="a-add">Add and send to Yoto</button><button class="btn" id="a-add-only">Add without sending</button></div>`;
       const add = (push, btn) => busy(btn, async () => {
         const res = await api("/api/podcasts", { method: "POST", body: {
-          feed_url: url, mode: $("#a-mode", root).value, volume_size: +$("#a-vol", root).value,
+          feed_url: url, mode: pickedMode(root), volume_size: +$("#a-vol", root).value,
           latest_size: +$("#a-latest", root).value, use_group: $("#a-group", root).value === "1", push,
           split_mode: $("#a-split", root).value, split_rules: $("#a-rules", root).value,
         } });
-        close(); toast(push ? `Added; ${res.sync?.volumes ?? 0} playlists sent to Yoto` : "Added");
+        close(); toast(!push ? "Added" : res.sync?.waiting ? "Added. Uploading to Yoto; cards appear as they finish" : `Added; ${res.sync?.volumes ?? 0} playlists sent to Yoto`);
         location.hash = `podcasts/${res.id}`;
       });
       $("#a-split", root).addEventListener("change", (e) => {
@@ -546,7 +609,7 @@ async function renderPodcast(pid) {
         <div class="muted small">${esc(p.author)} · <a href="${esc(p.feed_url)}" class="muted" target="_blank" rel="noopener">feed</a></div>
         <div class="row small" style="margin-top:8px">
           <span class="chip">${visible.length} episodes</span><span class="chip">${p.volumes.length} cards</span>
-          ${p.mode === "cache" ? `<span class="chip">${p.counts.cached || 0} saved (${fmtBytes(bytes)})</span>` : `<span class="chip">streaming</span>`}
+          ${audioChips(p)}${p.mode === "cache" ? `<span class="chip">${fmtBytes(bytes)} used</span>` : ""}
           ${p.counts.failed ? `<span class="chip bad">${p.counts.failed} downloads failed</span>` : ""}
           <span class="chip">feed checked ${fmtTime(p.last_fetched)}</span><span class="chip">sent ${fmtTime(p.last_synced)}</span></div>
         ${p.last_error ? `<p class="small" style="color:var(--bad)">${esc(p.last_error)}</p>` : ""}
@@ -559,13 +622,13 @@ async function renderPodcast(pid) {
     <h2>Settings</h2>
     <div class="card"><div class="form">
       <label class="field"><span>Title on cards</span><input id="s-title" value="${esc(p.title)}"></label>
-      <label class="field"><span>Audio</span><select id="s-mode"><option value="cache" ${p.mode === "cache" ? "selected" : ""}>Save a copy</option><option value="stream" ${p.mode === "stream" ? "selected" : ""}>Stream from publisher</option></select></label>
       <label class="field"><span>Split into cards</span><select id="s-split"><option value="count" ${p.split_mode === "season" ? "" : "selected"}>By number of episodes</option><option value="season" ${p.split_mode === "season" ? "selected" : ""}>One card per season</option><option value="rules" ${p.split_mode === "rules" ? "selected" : ""}>Custom sections (title rules)</option></select></label>
       <label class="field"><span>Episodes per card</span><input id="s-vol" type="number" min="1" max="100" value="${p.volume_size}"></label>
       <label class="field"><span>"Latest" card size (0 = off)</span><input id="s-latest" type="number" min="0" max="100" value="${p.latest_size}"></label>
       <label class="field"><span>Library group</span><select id="s-group"><option value="1" ${p.use_group ? "selected" : ""}>Yes</option><option value="0" ${p.use_group ? "" : "selected"}>No</option></select></label>
       <label class="field"><span>Auto-update</span><select id="s-enabled"><option value="1" ${p.enabled ? "selected" : ""}>On</option><option value="0" ${p.enabled ? "" : "selected"}>Paused</option></select></label>
     </div>
+    ${sourcePicker(p.mode, { hours: visible.reduce((t, e) => t + e.duration, 0) / 3600 })}
     <label class="field" id="s-rules-wrap" style="margin-top:12px" ${p.split_mode === "rules" ? "" : "hidden"}><span>Section rules</span>
       <textarea id="s-rules" rows="5" style="font-family:ui-monospace,Menlo,monospace">${esc(p.split_rules_text || "")}</textarea>
       <span class="muted small">One rule per line: <code>title pattern =&gt; card name</code>. The first match wins; <code>*</code> matches everything. Names can use <code>{year}</code> and <code>{school_year}</code> (Aug–Jul, e.g. 2025–26).</span></label>
@@ -582,16 +645,16 @@ async function renderPodcast(pid) {
         <tr class="${e.hidden ? "hidden-ep" : ""}">
           <td>${e.seq ?? ""}</td><td class="small" style="white-space:nowrap">${fmtDate(e.pub_date)}</td>
           <td>${esc(e.title)}</td><td class="small">${fmtDur(e.duration)}</td>
-          <td class="small">${e.cache_state === "done" ? `<span class="chip ok">saved</span>` : e.cache_state === "error" ? `<span class="chip bad" title="${esc(e.cache_error)}">failed</span>` : p.mode === "cache" ? `<span class="chip">pending</span>` : `<span class="chip">stream</span>`}
+          <td class="small">${episodeChip(p, e)}
             <a href="${esc(e.url)}" target="_blank" rel="noopener" class="muted" title="Play">▶</a></td>
           <td style="white-space:nowrap"><button class="icon" data-hide="${e.id}" data-h="${e.hidden ? 0 : 1}">${e.hidden ? "Show" : "Hide"}</button>
-            ${e.cache_state === "error" ? `<button class="icon" data-recache="${e.id}">Retry</button>` : ""}</td>
+            ${(p.mode === "yoto" ? e.yoto_state : p.mode === "cache" ? e.cache_state : "") === "error" ? `<button class="icon" data-recache="${e.id}">Retry</button>` : ""}</td>
         </tr>`).join("")}</tbody></table></div>`;
 
   const needAuth = () => { if (!STATUS.auth.connected) { toast("Connect your Yoto account first", true); return true; } return false; };
   $("#p-sync").addEventListener("click", (e) => !needAuth() && busy(e.target, async () => {
     const r = await api(`/api/podcasts/${pid}/sync`, { method: "POST" });
-    toast(`${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged`); renderPodcast(pid);
+    toast(`${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged${r.waiting ? `, ${r.waiting} waiting for uploads` : ""}`); renderPodcast(pid);
   }));
   $("#p-force").addEventListener("click", (e) => !needAuth() && busy(e.target, async () => {
     const r = await api(`/api/podcasts/${pid}/sync?force=true`, { method: "POST" });
@@ -610,20 +673,24 @@ async function renderPodcast(pid) {
   }); })));
   $("#s-save").addEventListener("click", (e) => busy(e.target, async () => {
     await api(`/api/podcasts/${pid}`, { method: "PATCH", body: {
-      title: $("#s-title").value.trim(), mode: $("#s-mode").value, volume_size: +$("#s-vol").value,
+      title: $("#s-title").value.trim(), mode: pickedMode(view), volume_size: +$("#s-vol").value,
       split_mode: $("#s-split").value, split_rules: $("#s-rules").value,
       latest_size: +$("#s-latest").value, use_group: +$("#s-group").value, enabled: +$("#s-enabled").value,
     } });
-    toast("Saved. Send to Yoto to update the cards."); renderPodcast(pid);
+    const mode = pickedMode(view);
+    if (mode === p.mode || !STATUS.auth.connected) toast("Saved. Send to Yoto to update the cards.");
+    else if (mode === "yoto") toast("Saved. Uploading to Yoto; each card switches over when its episodes are ready.");
+    else { const r = await api(`/api/podcasts/${pid}/sync`, { method: "POST" }); toast(`Saved; ${r.updated + r.created} cards updated`); }
+    renderPodcast(pid);
   }));
   $("#s-split").addEventListener("change", (e) => ($("#s-rules-wrap").hidden = e.target.value !== "rules"));
   $("#s-prev").addEventListener("click", (e) => busy(e.target, async () => {
     const res = await api(`/api/podcasts/${pid}/split-preview`, { method: "POST", body: {
-      split_mode: $("#s-split").value, split_rules: $("#s-rules").value, volume_size: +$("#s-vol").value } });
+      split_mode: $("#s-split").value, split_rules: $("#s-rules").value, volume_size: +$("#s-vol").value, mode: pickedMode(view) } });
     $("#s-preview").innerHTML = `<div class="table-wrap"><table><thead><tr><th></th><th>Card</th><th>Episodes</th><th>First → last</th></tr></thead><tbody>${res.map((v) => `
       <tr><td>${v.art_url ? `<img class="cover sm" style="width:36px;height:36px" src="${esc(v.art_url)}" alt="">` : ""}</td>
         <td><b>${esc(v.title)}</b></td><td>${v.episodes}</td><td class="small muted">${esc(v.first)} → ${esc(v.last)}</td></tr>`).join("")}</tbody></table></div>
-      <p class="muted small">Preview only. Save settings, then Send to Yoto to apply.</p>`;
+      <p class="muted small">Preview only. Save settings to apply.</p>`;
   }));
   view.querySelectorAll("[data-card]").forEach((el) => el.addEventListener("click", () => (location.hash = `library/${encodeURIComponent(el.dataset.card)}`)));
   view.querySelectorAll("[data-hide]").forEach((b) => b.addEventListener("click", () => busy(b, async () => {

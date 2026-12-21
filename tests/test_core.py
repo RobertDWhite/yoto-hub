@@ -188,3 +188,133 @@ def test_shared_artwork_gets_labelled_covers(monkeypatch):
     # the same picture saved under two addresses still needs telling apart
     assert first[4]["cover_url"] != first[5]["cover_url"]
     assert uploads == [(1000, 1000)] * 4 and len(fetched) == 4
+
+
+def _podcast(url, **kw):
+    pid = db.execute("INSERT INTO podcasts (feed_url, title) VALUES (?, 'Show')", (url,))
+    for k, v in kw.items():
+        db.execute(f"UPDATE podcasts SET {k} = ? WHERE id = ?", (v, pid))
+    return pid
+
+
+def _add_eps(pid, n, duration=1800, prefix="a"):
+    for i in range(n):
+        db.execute("INSERT INTO episodes (podcast_id, guid, title, pub_date, enclosure_url, duration, token) "
+                   "VALUES (?,?,?,?,?,?,?)",
+                   (pid, f"{prefix}{i}", f"Ep {i}", 1_700_000_000 + i, f"https://src.example/{prefix}{i}.mp3",
+                    duration, f"{prefix}{pid}-{i}"))
+
+
+def test_track_source_per_mode():
+    pid = _podcast("m1")
+    _add_eps(pid, 1)
+    ep = sync.episodes_for(pid)[0]
+    url = lambda mode, e=ep: sync.track_audio({"mode": mode}, e)["trackUrl"]  # noqa: E731
+    assert url("cache") == url("stream") == f"https://yoto.example/m/{ep['token']}.mp3"
+    assert url("direct") == "https://src.example/a0.mp3"
+    done = {**ep, "yoto_state": "done", "yoto_sha": "abc", "yoto_format": "opus", "yoto_duration": 9, "yoto_size": 7}
+    assert sync.track_audio({"mode": "yoto"}, done) == {
+        "trackUrl": "yoto:#abc", "type": "audio", "format": "opus", "duration": 9, "fileSize": 7}
+    assert url("yoto", {**ep, "yoto_state": "toolong"}).startswith("https://yoto.example/m/")
+
+
+def test_uploaded_cards_stay_under_five_hours():
+    pid = _podcast("m2", mode="yoto", volume_size=50)
+    _add_eps(pid, 25)
+    p = db.row("SELECT * FROM podcasts WHERE id = ?", (pid,))
+    assert [len(v["episodes"]) for v in sync.plan(p, sync.episodes_for(pid))] == [9, 9, 7]
+    p["mode"] = "cache"
+    assert [len(v["episodes"]) for v in sync.plan(p, sync.episodes_for(pid))] == [25]
+
+
+def test_switching_to_uploads_keeps_cards_with_their_episodes(monkeypatch):
+    rules = '[{"match": "^A", "label": "A"}, {"match": "*", "label": "B"}]'
+    pid = _podcast("m3", mode="stream", split_mode="rules", split_rules=rules)
+    _add_eps(pid, 12, prefix="x")
+    db.execute("UPDATE episodes SET title = 'A' || title WHERE podcast_id = ? AND pub_date < 1700000010", (pid,))
+    cards, made = {}, []
+
+    async def save(body):
+        cid = body.get("cardId") or f"card{len(made)}"
+        if not body.get("cardId"):
+            made.append(cid)
+        cards[cid] = body
+        return {"cardId": cid}
+
+    async def group(*_a):
+        return None
+
+    monkeypatch.setattr(sync.yoto, "save_card", save)
+    monkeypatch.setattr(sync, "_sync_group", group)
+    asyncio.run(sync.push_podcast(pid))
+    assert cards["card0"]["title"].endswith("A") and cards["card1"]["title"].endswith("B")
+
+    # 10 half-hour episodes in A no longer fit on one card, so B moves down one place
+    db.execute("UPDATE podcasts SET mode = 'yoto' WHERE id = ?", (pid,))
+    before = dict(cards)
+    assert asyncio.run(sync.push_podcast(pid))["waiting"] == 3
+    assert cards == before  # nothing changes until the uploads are done
+
+    db.execute("UPDATE episodes SET yoto_state = 'done', yoto_sha = token, yoto_format = 'opus' "
+               "WHERE podcast_id = ?", (pid,))
+    r = asyncio.run(sync.push_podcast(pid))
+    assert (r["created"], r["updated"], r["removed"], r["waiting"]) == (1, 2, 0, 0)
+    assert cards["card0"]["title"].endswith("A (Part 1)")
+    assert cards["card1"]["title"].endswith("B")  # same physical card, same episodes
+    assert cards["card2"]["title"].endswith("A (Part 2)")
+    assert not any("yoto.example" in str(c["content"]) for c in cards.values())
+    assert asyncio.run(sync.push_podcast(pid))["unchanged"] == 3
+
+
+def test_proxy_follows_redirects_once(monkeypatch):
+    import httpx
+
+    from yoto_hub import media
+
+    seen, dead = [], set()
+
+    def handler(req):
+        seen.append(req.url.host)
+        if req.url.host == "feed.example":
+            return httpx.Response(302, headers={"location": f"https://cdn.example/{len(seen)}"})
+        return httpx.Response(403 if req.url.path in dead else 206, content=b"x")
+
+    monkeypatch.setattr(media, "_http", httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True))
+    ep = {"enclosure_url": "https://feed.example/1.mp3"}
+
+    async def go():
+        for _ in range(3):
+            assert (await media._open_upstream(ep, "GET", {})).status_code == 206
+        assert seen == ["feed.example", "cdn.example", "cdn.example", "cdn.example"]
+        dead.add("/1")  # the signed address expired
+        assert (await media._open_upstream(ep, "GET", {})).status_code == 206
+
+    asyncio.run(go())
+    assert seen.count("feed.example") == 2
+
+
+def test_upload_worker_records_results(monkeypatch):
+    import httpx
+
+    from yoto_hub import media, upload
+
+    pid = _podcast("m5", mode="yoto")
+    _add_eps(pid, 1, prefix="u")
+    _add_eps(pid, 1, duration=4000, prefix="long")
+    audio = b"a" * 20_000
+    monkeypatch.setattr(media, "_http", httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=audio))))
+
+    async def upload_file(path, sha, name, mime):
+        assert open(path, "rb").read() == audio
+        return {"sha": "S", "format": "opus", "duration": 1795, "fileSize": 5}
+
+    monkeypatch.setattr(upload, "upload_file", upload_file)
+
+    async def go():
+        for ep in sync.episodes_for(pid):
+            await upload.upload_episode(ep)
+
+    asyncio.run(go())
+    got = {e["guid"]: (e["yoto_state"], e["yoto_sha"]) for e in sync.episodes_for(pid)}
+    assert got == {"u0": ("done", "S"), "long0": ("toolong", "")}

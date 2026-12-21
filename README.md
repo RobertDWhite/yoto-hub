@@ -13,7 +13,7 @@ Podcast cards made the usual way only show the latest handful of episodes. Yoto 
 - Split by episode count, by season (with the season's artwork as the cover), or by your own title rules.
 - Cards that would share the same artwork get their name on the cover ("Vol 2", "Latest"), so you can tell them apart when browsing on a player that shows covers (names in unaccented Latin letters only).
 - Episodes the publisher later drops from the feed stay on your cards.
-- Save a copy of the audio, or stream it from the publisher on demand.
+- Choose where players get each show's audio: this server, the original source, or uploaded to Yoto. See [Where the audio comes from](#where-the-audio-comes-from).
 - Feeds are checked every 6 hours. Cards are updated in place, so linked physical cards keep working.
 
 **Library**: rename, reorder and remove chapters, pick icons or upload your own, add tracks by upload or streaming URL, and manage library groups.
@@ -66,6 +66,27 @@ kubectl -n yoto-hub create secret generic yoto-hub --from-literal=YOTO_CLIENT_ID
 
 Then use the base from your own `kustomization.yaml`, or point Argo CD at this repository as in [`deploy/examples/argocd-application.yaml`](deploy/examples/argocd-application.yaml). Run a single replica only, because the database is SQLite.
 
+## Where the audio comes from
+
+Set this per podcast, when you add it or later in its settings.
+
+| | Your server | Original source | Yoto |
+|---|---|---|---|
+| How it works | Players fetch episodes from Yoto Hub | Players fetch the podcast's own link | Episodes are uploaded to your Yoto library once |
+| Best for | Long shows; keeping episodes the publisher removes | Trying a show out; publishers with simple links | Shows you play often, bedtime and travel |
+| Needs this server to play | Yes | No | No |
+| Plays without Wi-Fi | No | No | Yes, once the player has downloaded the card |
+| Plays in the Yoto phone app | No | No | Yes |
+| If the publisher removes an episode | Keeps playing if you saved a copy | Stops | Keeps playing |
+| Card limit | 100 episodes | 100 episodes | 100 episodes or 5 hours |
+| Disk space here | Only with saved copies | None | None |
+
+- **Your server** can keep saved copies (recommended) or fetch from the publisher on demand. Saved copies start faster and play even if the publisher's site is down.
+- **Original source** depends on the publisher. Many links redirect to long, temporary addresses, and Yoto players can fail on those. If a show won't play, pick another option.
+- **Yoto** has limits of its own: 60 minutes or 100 MB per episode, and 5 hours per card. Longer groups are split into parts, and episodes over the limit keep playing from this server. A card changes only once all its episodes are uploaded, and physical cards stay linked to the episodes they started with.
+
+The server is always needed to add new episodes to the cards.
+
 ## Splitting a podcast
 
 - **By count**: cards of N episodes, cut from the oldest end, so a new episode only changes the last card.
@@ -82,14 +103,14 @@ The podcast's page previews the cards before you save. Any group over 100 episod
 
 ## How it works
 
-Many publishers serve episodes through tracking redirects that end in long signed URLs, and Yoto players can fail on those. Yoto Hub gives every episode a short, stable address, `PUBLIC_BASE_URL/m/<token>.mp3`, and writes the cards as streaming tracks pointing there. It then serves the saved file or proxies the publisher, with seeking supported in both cases.
+Many publishers serve episodes through tracking redirects that end in long signed URLs, and Yoto players can fail on those. When a show plays from your server, Yoto Hub gives every episode a short, stable address, `PUBLIC_BASE_URL/m/<token>.mp3`, and writes the cards as streaming tracks pointing there. It then serves the saved file or proxies the publisher, with seeking supported in both cases.
 
 Yoto's refresh tokens work once and are replaced on every use. The current one lives in the SQLite database in `DATA_DIR`, along with which card belongs to which podcast. Back that file up: without it you sign in again and your podcasts get new cards.
 
 ## Limits
 
-- Yoto allows 100 tracks per MYO card.
-- Streaming tracks play on the players, not in the Yoto phone app.
+- Yoto allows 100 tracks per MYO card, and 5 hours of uploaded audio.
+- Streaming tracks (your server or the original source) play on the players, not in the Yoto phone app.
 - Podcasts belong to their publishers. This is for your own household's listening; don't redistribute the audio.
 
 ## Development

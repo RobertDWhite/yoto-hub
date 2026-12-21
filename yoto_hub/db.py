@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS podcasts (
   author        TEXT NOT NULL DEFAULT '',
   description   TEXT NOT NULL DEFAULT '',
   image_url     TEXT NOT NULL DEFAULT '',
-  -- stream: proxy the publisher's audio on demand; cache: keep a copy on disk
+  -- where players get the audio. cache: this server, from a saved copy;
+  -- stream: this server, fetched from the publisher on demand; direct: the
+  -- publisher's own URL; yoto: uploaded to Yoto
   mode          TEXT NOT NULL DEFAULT 'cache',
   volume_size   INTEGER NOT NULL DEFAULT 50,
   -- volumes always run oldest-first so card contents never shift; latest_size
@@ -68,6 +70,12 @@ CREATE TABLE IF NOT EXISTS episodes (
   hidden         INTEGER NOT NULL DEFAULT 0,
   season         INTEGER,
   image_url      TEXT NOT NULL DEFAULT '',
+  yoto_state     TEXT NOT NULL DEFAULT 'none',  -- none | done | error | toolong
+  yoto_error     TEXT NOT NULL DEFAULT '',
+  yoto_sha       TEXT NOT NULL DEFAULT '',
+  yoto_format    TEXT NOT NULL DEFAULT '',
+  yoto_duration  INTEGER NOT NULL DEFAULT 0,
+  yoto_size      INTEGER NOT NULL DEFAULT 0,
   UNIQUE (podcast_id, guid)
 );
 CREATE INDEX IF NOT EXISTS episodes_by_podcast ON episodes (podcast_id, pub_date);
@@ -111,6 +119,12 @@ MIGRATIONS = [
     "ALTER TABLE episodes ADD COLUMN season INTEGER",
     "ALTER TABLE episodes ADD COLUMN image_url TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE podcasts ADD COLUMN split_rules TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE episodes ADD COLUMN yoto_state TEXT NOT NULL DEFAULT 'none'",
+    "ALTER TABLE episodes ADD COLUMN yoto_error TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE episodes ADD COLUMN yoto_sha TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE episodes ADD COLUMN yoto_format TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE episodes ADD COLUMN yoto_duration INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE episodes ADD COLUMN yoto_size INTEGER NOT NULL DEFAULT 0",
 ]
 
 
