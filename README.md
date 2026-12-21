@@ -11,6 +11,7 @@ Podcast cards made the usual way only show the latest handful of episodes. Yoto 
 **Podcasts**
 - Every episode in the feed, oldest first, on cards of up to 100 episodes, plus an optional "Latest" card.
 - Split by episode count, by season (with the season's artwork as the cover), or by your own title rules.
+- Cards that would share the same artwork get their name on the cover ("Vol 2", "Latest"), so you can tell them apart when browsing on a player that shows covers (names in unaccented Latin letters only).
 - Episodes the publisher later drops from the feed stay on your cards.
 - Save a copy of the audio, or stream it from the publisher on demand.
 - Feeds are checked every 6 hours. Cards are updated in place, so linked physical cards keep working.

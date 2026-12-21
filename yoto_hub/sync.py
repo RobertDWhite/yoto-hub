@@ -183,6 +183,7 @@ def plan(podcast: dict[str, Any], eps: list[dict[str, Any]]) -> list[dict[str, A
                 idx += 1
                 part = f" (Part {k})" if len(chunks) > 1 else ""
                 out.append({"idx": idx, "title": f"{name} · {g['label']}{part}",
+                            "label": f"{g['label']}{part}",
                             "episodes": chunk, "art_url": g["art_url"], "local_numbers": True})
     else:
         size = max(1, min(MAX_TRACKS, int(podcast["volume_size"])))
@@ -192,6 +193,7 @@ def plan(podcast: dict[str, Any], eps: list[dict[str, Any]]) -> list[dict[str, A
                 {
                     "idx": v,
                     "title": f"{name} · Vol {v} ({chunk[0]['seq']}–{chunk[-1]['seq']})",
+                    "label": f"Vol {v}",
                     "episodes": chunk,
                     "art_url": "",
                 }
@@ -200,7 +202,7 @@ def plan(podcast: dict[str, Any], eps: list[dict[str, Any]]) -> list[dict[str, A
     if latest > 0 and eps:
         chunk = list(reversed(eps[-min(latest, MAX_TRACKS):]))
         art = next((e.get("image_url") for e in chunk if e.get("image_url")), "") if groups else ""
-        out.insert(0, {"idx": 0, "title": f"{name} · Latest", "episodes": chunk, "art_url": art})
+        out.insert(0, {"idx": 0, "title": f"{name} · Latest", "label": "Latest", "episodes": chunk, "art_url": art})
     return out
 
 
@@ -303,6 +305,91 @@ async def art_refs(url: str) -> dict[str, str]:
     return refs
 
 
+# Label band colours, by card position, so neighbouring cards also differ at a glance.
+LABEL_COLOURS = ("#c62828", "#1565c0", "#2e7d32", "#6a1b9a", "#d84315", "#00695c", "#ad1457", "#37474f")
+
+
+def label_lines(label: str) -> list[str]:
+    """Split a label over two lines when that lets the text be larger."""
+    words = label.split()
+    if len(label) <= 7 or len(words) < 2:
+        return [label]
+    splits = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
+    return list(min(splits, key=lambda ab: max(len(ab[0]), len(ab[1]))))
+
+
+def can_draw(text: str) -> bool:
+    """Whether Pillow's bundled font has every character (it is Latin-only)."""
+    from PIL import ImageFont
+
+    font = ImageFont.load_default(40)
+    missing = bytes(font.getmask("\uffff"))
+    return all(c.isspace() or bytes(font.getmask(c)) != missing for c in text)
+
+
+def cover_text(label: str) -> str:
+    return re.sub("[\u2010-\u2015]", "-", label).strip()
+
+
+def labelled_cover(img, label: str, colour: str):
+    """The whole artwork on a coloured card, with the card's name large below it."""
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+    size = 1000
+    base = Image.new("RGB", (size, size), colour)
+    lines = label_lines(label)
+    band = 340 if len(lines) == 1 else 440
+    top = size - band
+    art = ImageOps.contain(img.convert("RGB"), (size, top), Image.Resampling.LANCZOS)
+    base.paste(art, ((size - art.width) // 2, 0))
+    draw = ImageDraw.Draw(base)
+    line_h = (band - 60) / len(lines)
+    px = 300
+    while px > 24:
+        font = ImageFont.load_default(px)
+        stroke = max(1, px // 28)  # the bundled font has no bold weight
+        boxes = [draw.textbbox((0, 0), t, font=font, stroke_width=stroke, anchor="mm") for t in lines]
+        if all(b[2] - b[0] <= size - 90 and b[3] - b[1] <= line_h for b in boxes):
+            break
+        px -= 6
+    for i, (text, b) in enumerate(zip(lines, boxes)):
+        cy = top + 30 + line_h * (i + 0.5)
+        # centre the drawn glyphs, not the font's line box
+        draw.text((size / 2 - (b[0] + b[2]) / 2, cy - (b[1] + b[3]) / 2), text, font=font,
+                  fill="white", stroke_width=stroke, stroke_fill="white", anchor="mm")
+    return base
+
+
+async def label_shared_covers(podcast: dict[str, Any], vols: list[dict[str, Any]]) -> None:
+    """Give cards that would share one picture a cover with their name on it.
+
+    Covers are what a player shows while browsing cards, where titles aren't
+    visible. Each is uploaded once and cached by artwork, label and colour.
+    """
+    default = podcast.get("image_url") or ""
+    uses = collections.Counter(v.get("art_url") or default for v in vols)
+    images: dict[str, Any] = {}
+    for vol in vols:
+        url = vol.get("art_url") or default
+        text = cover_text(vol["label"])
+        if not url or uses[url] < 2 or not can_draw(text):
+            continue
+        colour = LABEL_COLOURS[vol["idx"] % len(LABEL_COLOURS)]
+        key = "cover:" + hashlib.sha1(f"v1|{url}|{text}|{colour}".encode()).hexdigest()
+        cover_url = db.get_setting(key)
+        if not cover_url:
+            if url not in images:
+                images[url] = await _fetch_image(url)
+            buf = io.BytesIO()
+            labelled_cover(images[url], text, colour).save(buf, "JPEG", quality=90)
+            res = await yoto.upload_cover(buf.getvalue(), "image/jpeg", "podcast")
+            cover_url = res.get("mediaUrl", "")
+            if not cover_url:
+                continue
+            db.set_setting(key, cover_url)
+        vol["cover_url"] = cover_url
+
+
 async def group_image(podcast: dict[str, Any]) -> str:
     """Family-library image for the podcast's group (uploaded once)."""
     key = f"group_image_{podcast['id']}"
@@ -390,6 +477,10 @@ async def push_podcast(podcast_id: int, force: bool = False) -> dict[str, Any]:
                     vol.update(await art_refs(vol["art_url"]))
                 except Exception as e:  # noqa: BLE001 - fall back to podcast art
                     db.log("warn", f"{p['title']}: season artwork failed: {e}")
+        try:
+            await label_shared_covers(p, vols)
+        except Exception as e:  # noqa: BLE001 - plain artwork still works
+            db.log("warn", f"{p['title']}: labelled covers failed: {e!r}")
         existing = {v["idx"]: v for v in db.rows("SELECT * FROM volumes WHERE podcast_id = ?", (podcast_id,))}
         created = updated = unchanged = 0
         wanted = set()
@@ -494,6 +585,6 @@ async def nightly_loop() -> None:
                 if yoto.token_info()["connected"]:
                     await push_podcast(p["id"])
             except Exception as e:  # noqa: BLE001
-                db.execute("UPDATE podcasts SET last_error = ? WHERE id = ?", (str(e)[:500], p["id"]))
-                db.log("error", f"{p['title']}: scheduled sync failed: {e}")
+                db.execute("UPDATE podcasts SET last_error = ? WHERE id = ?", ((str(e) or repr(e))[:500], p["id"]))
+                db.log("error", f"{p['title']}: scheduled sync failed: {str(e) or repr(e)}")
         await asyncio.sleep(interval)

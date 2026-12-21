@@ -1,3 +1,5 @@
+import asyncio
+import io
 import os
 import tempfile
 
@@ -146,3 +148,38 @@ def test_sections_by_rules():
         sync.parse_rules("(unclosed => x")
     with pytest.raises(ValueError):
         sync.parse_rules("no arrow here")
+
+
+def test_shared_artwork_gets_labelled_covers(monkeypatch):
+    from PIL import Image
+
+    uploads, fetched = [], []
+
+    async def fetch(url):
+        fetched.append(url)
+        return Image.new("RGB", (300, 300), "white")
+
+    async def upload(data, mime, kind):
+        uploads.append(Image.open(io.BytesIO(data)).size)
+        return {"mediaUrl": f"https://covers.example/{len(uploads)}"}
+
+    monkeypatch.setattr(sync, "_fetch_image", fetch)
+    monkeypatch.setattr(sync.yoto, "upload_cover", upload)
+    p = {"image_url": "https://example.com/show.jpg"}
+
+    def vols():
+        return [
+            {"idx": 1, "label": "Vol 1", "art_url": ""},
+            {"idx": 2, "label": "A–Z 2025–26", "art_url": ""},
+            {"idx": 3, "label": "Autumn", "art_url": "https://example.com/autumn.jpg"},
+            {"idx": 4, "label": "第一巻", "art_url": ""},
+        ]
+
+    first, again = vols(), vols()
+    asyncio.run(sync.label_shared_covers(p, first))
+    asyncio.run(sync.label_shared_covers(p, again))
+    assert first[0]["cover_url"] != first[1]["cover_url"]
+    assert "cover_url" not in first[2]  # its own artwork already tells it apart
+    assert "cover_url" not in first[3]  # the bundled font can't draw it
+    assert [v.get("cover_url") for v in again] == [v.get("cover_url") for v in first]
+    assert uploads == [(1000, 1000)] * 2 and fetched == ["https://example.com/show.jpg"]
