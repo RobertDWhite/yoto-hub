@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yoto-hub
+  labels:
+    app: yoto-hub
+spec:
+  replicas: 1
+  # SQLite on a ReadWriteOnce volume: never run two pods at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: yoto-hub
+  template:
+    metadata:
+      labels:
+        app: yoto-hub
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: yoto-hub
+          image: ghcr.io/robertdwhite/yoto-hub
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # Patch these two for your own hostnames.
+            - name: APP_BASE_URL
+              value: https://yoto.example.com
+            - name: PUBLIC_BASE_URL
+              value: https://yoto-audio.example.com
+            - name: SYNC_INTERVAL
+              value: "21600"
+            - name: YOTO_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: yoto-hub
+                  key: YOTO_CLIENT_ID
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 4
+          resources:
+            requests: {cpu: 20m, memory: 96Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: yoto-hub-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi

@@ -1,0 +1,16 @@
+services:
+  yoto-hub:
+    image: ghcr.io/robertdwhite/yoto-hub:latest
+    # or build it yourself:
+    # build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # There is no login on the UI. Don't publish this port to the internet;
+      # see "Exposing it safely" in the README.
+      - "8080:8080"
+    volumes:
+      - yoto-hub-data:/data
+
+volumes:
+  yoto-hub-data:

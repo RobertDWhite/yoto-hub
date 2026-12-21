@@ -1,0 +1,10 @@
+.git/
+.github/
+deploy/
+tests/
+data/
+.env
+.venv/
+**/__pycache__/
+.pytest_cache/
+*.md
