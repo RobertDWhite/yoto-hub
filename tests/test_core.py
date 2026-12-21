@@ -157,7 +157,8 @@ def test_shared_artwork_gets_labelled_covers(monkeypatch):
 
     async def fetch(url):
         fetched.append(url)
-        return Image.new("RGB", (300, 300), "white")
+        colour = {"show": "white", "autumn": "orange"}.get(url.split("/")[-1][:-4], "green")
+        return Image.new("RGB", (300, 300), colour)
 
     async def upload(data, mime, kind):
         uploads.append(Image.open(io.BytesIO(data)).size)
@@ -173,6 +174,8 @@ def test_shared_artwork_gets_labelled_covers(monkeypatch):
             {"idx": 2, "label": "A–Z 2025–26", "art_url": ""},
             {"idx": 3, "label": "Autumn", "art_url": "https://example.com/autumn.jpg"},
             {"idx": 4, "label": "第一巻", "art_url": ""},
+            {"idx": 5, "label": "Advent 2025", "art_url": "https://example.com/advent-1.jpg"},
+            {"idx": 6, "label": "Advent 2026", "art_url": "https://example.com/advent-2.jpg"},
         ]
 
     first, again = vols(), vols()
@@ -182,4 +185,6 @@ def test_shared_artwork_gets_labelled_covers(monkeypatch):
     assert "cover_url" not in first[2]  # its own artwork already tells it apart
     assert "cover_url" not in first[3]  # the bundled font can't draw it
     assert [v.get("cover_url") for v in again] == [v.get("cover_url") for v in first]
-    assert uploads == [(1000, 1000)] * 2 and fetched == ["https://example.com/show.jpg"]
+    # the same picture saved under two addresses still needs telling apart
+    assert first[4]["cover_url"] != first[5]["cover_url"]
+    assert uploads == [(1000, 1000)] * 4 and len(fetched) == 4

@@ -360,6 +360,17 @@ def labelled_cover(img, label: str, colour: str):
     return base
 
 
+def fingerprint(img) -> list[int]:
+    """A tiny thumbnail, for spotting the same picture saved as different files."""
+    from PIL import Image
+
+    return list(img.convert("RGB").resize((16, 16), Image.Resampling.BOX).tobytes())
+
+
+def looks_same(a: list[int], b: list[int]) -> bool:
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a) < 6
+
+
 async def label_shared_covers(podcast: dict[str, Any], vols: list[dict[str, Any]]) -> None:
     """Give cards that would share one picture a cover with their name on it.
 
@@ -367,12 +378,22 @@ async def label_shared_covers(podcast: dict[str, Any], vols: list[dict[str, Any]
     visible. Each is uploaded once and cached by artwork, label and colour.
     """
     default = podcast.get("image_url") or ""
-    uses = collections.Counter(v.get("art_url") or default for v in vols)
     images: dict[str, Any] = {}
+    prints: dict[str, list[int]] = {}
+    urls = [v.get("art_url") or default for v in vols]
+    for url in dict.fromkeys(u for u in urls if u):
+        key = "print:" + hashlib.sha1(url.encode()).hexdigest()
+        prints[url] = db.get_setting(key)
+        if not prints[url]:
+            images[url] = await _fetch_image(url)
+            prints[url] = fingerprint(images[url])
+            db.set_setting(key, prints[url])
     for vol in vols:
         url = vol.get("art_url") or default
         text = cover_text(vol["label"])
-        if not url or uses[url] < 2 or not can_draw(text):
+        if not url or not can_draw(text):
+            continue
+        if sum(1 for u in urls if u and looks_same(prints[u], prints[url])) < 2:
             continue
         colour = LABEL_COLOURS[vol["idx"] % len(LABEL_COLOURS)]
         key = "cover:" + hashlib.sha1(f"v1|{url}|{text}|{colour}".encode()).hexdigest()
